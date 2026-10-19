@@ -10,6 +10,40 @@ remembered, and the lessons are fed back to the agent on its next run.
 
 ![The live dashboard: a 12-step run with its timeline, verdict mix, latency and the verdict feed](docs/screenshots/dashboard.png)
 
+<details>
+<summary><b>How is this different from LangSmith, Guardrails, Galileo and the rest?</b> (click to open)</summary>
+
+<br>
+
+Blocking bad agent steps, and even steering an agent back on course, already exist elsewhere.
+What no tool we checked combines is all of the columns below in one place.
+
+| Tool | Checks a tool call before it runs | Steers to the right next step | Knows the task's correct path | Learns from past failures | Human approval |
+|---|---|---|---|---|---|
+| **SentinelMind** | Yes: rules, plus an AI judge for risky tools | Yes: names the next correct step; autopilot offers only those tools | Yes: conditions checked against facts the agent saw (order age ≤ 30 days) | Yes: failures become lessons; the path grows only from steps a person accepts | Yes, on the dashboard |
+| [BetterClaw](https://github.com/jfan22/BetterClaw) | Yes | Yes: names the allowed tools | Yes: graph from a written paragraph, limits *which* tools, not *when* | No | Yes, command line |
+| [Galileo Agent Control](https://thenewstack.io/galileo-agent-control-open-source/) | Central policies across agents | Yes: a "steer" action sends corrective guidance | Not described | Not described | Not described |
+| [Invariant Guardrails](https://explorer.invariantlabs.ai/docs/guardrails) | Yes: rules over messages and tool calls | No: returns an error naming the rule | Partly: sequence rules | Not described | Not described |
+| [NeMo Guardrails](https://docs.nvidia.com/nemo/guardrails/latest/introduction.html) | Yes: execution rails on tool inputs and outputs | Not described | No | Not described | Not described |
+| [LangGraph interrupts](https://docs.langchain.com/oss/python/langgraph/add-human-in-the-loop) | Pauses before a tool for a person | No | The agent's own graph, in code | No | Yes |
+| LangSmith, Langfuse, Arize Phoenix | No: they judge steps after they run | No | No | Eval datasets; people fix the agent | Review queues, not live approval |
+
+*"Not described" means the pages we checked didn't say (October 2026); the product may still do it.*
+
+**Why that matters**
+
+1. **Rules on facts, not opinion.** "Refund only if the order is 30 days old or less" is worked out from the order the agent actually looked up.
+2. **Two memories.** Mistakes teach the next run (anomalies per run fell from 1.0 to 0 across 2 runs each); the correct path changes only when a person approves.
+3. **Measured on what happened.** The rogue agent refunded $149 against policy without SentinelMind and $0 with it, counted from money actually moved.
+4. **One call to connect.** `@monitor` on your tools and `sentinel.connect()` once.
+
+**Where the others are stronger:** hosted scale and long trace history (LangSmith, Langfuse, Phoenix),
+framework integrations (NeMo, Agent Control), prompt-injection and data-flow checks (Invariant, NeMo),
+and central policy management (Agent Control). SentinelMind is a local prototype with one right path
+(refunds) and small samples behind its numbers.
+
+</details>
+
 ---
 
 ## What it catches
