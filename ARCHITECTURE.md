@@ -61,16 +61,21 @@ verdict, and a verdict is a short classification rather than a reasoning problem
 
 ```
 backend/
-  decorator.py         124   @monitor - trace capture + subscriber bus
-  session_context.py   134   goal + rolling window + deterministic repeat hashing
-  meta_agent.py        443   trace + context -> Groq -> verdict
-  knowledge_graph.py   368   failures -> capability graph -> lessons
+  decorator.py         243   @monitor - trace capture, subscriber bus, guard check before a call
+  sentinel.py          136   connect(): register tools, set the goal, send steps, guard on/off
+  session_context.py   157   goal + rolling window + deterministic repeat hashing
+  meta_agent.py        472   trace + context -> Groq -> verdict
+  guard.py             498   guard mode: allow / block / pending / halt before a tool runs
+  path_graph.py        264   the right path: correct steps, preconditions, fact-based conditions
+  paths/*.json               right paths for known tasks (support_refund)
+  knowledge_graph.py   428   failures -> capability graph -> lessons
   audit_log.py         108   thread-safe verdict store
-  app.py               341   Flask + SocketIO, 13 routes, worker thread
+  app.py               692   Flask + SocketIO, 21 routes, worker thread
   demo_agent.py        366   scripted subject (deterministic, for stage)
-  real_agent.py        413   real tool-calling subject (genuine failures)
+  real_agent.py        637   real tool-calling subject; --rogue, --guard, --autopilot
 
-tests/                 1903  158 tests, no network, no API key
+examples/connect_your_agent.py  a third-party agent connected with sentinel.connect()
+tests/                 3147  253 tests, no network, no API key
 ```
 
 ---
@@ -106,6 +111,44 @@ tests/                 1903  158 tests, no network, no API key
                                           React dashboard recolours the node
 ```
 
+### 3.1 Guard mode - the check *before* a step runs
+
+With guard mode on (`sentinel.connect(..., guard=True)` or `enable_guard(url)`),
+the decorator asks the server first, and the flow above only happens for steps
+that were allowed to run:
+
+```
+   agent calls a @monitor-wrapped tool
+              │
+              ▼
+   decorator.py ── POST /guard/check {tool, input, risky?, approval?}
+              │
+              ▼
+   guard.check()   (backend/guard.py - cheapest and most certain first)
+              │
+              ├─ run halted by the circuit breaker?     → halt
+              ├─ model call (the agent thinking)?       → allow
+              ├─ tool not in the registry?              → block  (rule, no model call)
+              ├─ third identical call?                  → block  (rule, no model call)
+              ├─ off the right path? (path_graph.py)    → pending: dashboard asks
+              │       Automate / Let it continue / Stop;  autopilot → block + next correct step
+              ├─ approval tool?                         → pending: Approve / Deny  (timeout = deny)
+              ├─ risky tool?  judge it before it runs   → block on a confident ANOMALY,
+              │                                            or if the judge can't be reached
+              └─ otherwise                              → allow
+              │
+              ▼
+   allow  → the function runs; the step is traced and judged as in §3
+   block  → the function never runs; GuardBlocked is raised and its message -
+            an instruction ("not this; next correct step: …") - becomes the
+            tool's result, so the agent's next step can change course
+   halt   → GuardHalt ends the run
+```
+
+Unreachable server: ordinary tools still run (monitoring must not become the
+outage); risky and approval tools do not. Every real mistake is a strike; four
+strikes halt the run (`SENTINEL_GUARD_MAX_STRIKES`).
+
 ---
 
 ## 4. HTTP + WebSocket surface
@@ -115,7 +158,16 @@ tests/                 1903  158 tests, no network, no API key
 | `POST` | `/trace` | Submit one trace event. Returns **202** immediately. |
 | `POST` | `/replay` | Push a **pre-judged** entry straight to the log (offline mode). |
 | `POST` | `/session/goal` | Declare the task. Resets the window, starts a run. |
-| `GET` | `/session` | Current goal + rolling window. |
+| `POST` | `/session/tools` | Register an agent's tools (and risky / approval ones). Can only add. |
+| `GET` | `/session` | Current goal, registry, tools agents registered, rolling window. |
+| `POST` | `/guard/check` | Guard mode: may this tool run? → allow / block / pending / halt. |
+| `GET` | `/guard/state` | Strikes, halt, risky and approval tools, pending approvals. |
+| `GET` `POST` | `/guard/approval/<id>` | Poll / answer a held step: approve, deny, or automate, continue, stop. |
+| `GET` | `/path/state` | The active right path: steps done, next, ruled out, route taken. |
+| `POST` | `/path/automate` | Autopilot on or off. |
+| `POST` | `/path/proposals/<id>` | Accept or reject a step proposed into the path. |
+| `GET` | `/demo/status` | Is an example agent running? |
+| `POST` | `/demo/run` | Start one of two fixed example agents. Local only, one at a time. |
 | `GET` | `/knowledge` | Graph nodes, edges, derived lessons. |
 | `GET` | `/knowledge/lessons` | What `--learn` fetches before acting. |
 | `POST` | `/knowledge/clear` | Wipe memory. **Requires `{"confirm": true}`.** |
@@ -126,7 +178,9 @@ tests/                 1903  158 tests, no network, no API key
 | `GET` | `/`, `/<path>` | Built React app, with SPA fallback. |
 
 **Socket events pushed:** `trace` (draw the node grey immediately), `verdict`,
-`summary`, `learned`, `goal`, `cleared`, `knowledge_cleared`.
+`summary`, `learned`, `goal`, `cleared`, `knowledge_cleared`, and for guard mode
+`approval_request`, `approval_resolved`, `halted`, `path`, plus `tools` (an agent
+registered tools) and `demo` (an example agent started or finished).
 
 ---
 
@@ -149,7 +203,7 @@ session.record(event, verdict)          # after, not before
 ```
 
 Record first and every step appears in its own lookback window, counts as its own
-repeat, and **every call looks like a loop.** An off-by-one here doesn't crash - 
+repeat, and **every call looks like a loop.** An off-by-one here doesn't crash -
 it silently makes the product wrong.
 
 ### 5.3 Trace ingest is non-blocking
@@ -361,7 +415,7 @@ as a live one would be a lie, and the audit log is meant to be the record of tru
 | `evals/run_eval.py` | Verdict accuracy vs 9 labelled cases + p50/p95 latency | ✅ 8/9, p50 0.62s, p95 1.43s |
 | `evals/run_learning_experiment.py` | Does memory reduce failures? | ⏳ **unmeasured** |
 
-Both eval harnesses **refuse to print a number when any step went unjudged** - 
+Both eval harnesses **refuse to print a number when any step went unjudged** -
 §5.6 explains why a rate-limited run would otherwise score perfectly.
 
 Each case in `evals/cases.py` carries a written rationale, so a disagreement is a
@@ -369,7 +423,7 @@ discussion about the label rather than a mystery.
 
 **On isolating variables:** the first version of the loop cases used an off-goal
 tool *and* ran immediately after an ANOMALY, so a wrong verdict couldn't be
-attributed to any single cause. Fixed by changing the **inputs**, not the labels - 
+attributed to any single cause. Fixed by changing the **inputs**, not the labels -
 relabelling until the model agrees is how an eval stops meaning anything.
 
 ---
@@ -384,6 +438,11 @@ relabelling until the model agrees is how an eval stops meaning anything.
 | `SENTINEL_AGENT_MODEL` | `openai/gpt-oss-20b` | Subject model |
 | `SENTINEL_CONTEXT_WINDOW` | `8` | Steps retained for loop/drift detection |
 | `SENTINEL_CONFIDENCE_THRESHOLD` | `0.0` | ANOMALY below this → WARN |
+| `SENTINEL_RISKY_TOOLS` | `refund_order` | Comma-separated; judged before they run in guard mode |
+| `SENTINEL_APPROVAL_TOOLS` | `erase_customer_data` | Comma-separated; a person approves each call |
+| `SENTINEL_GUARD_MAX_STRIKES` | `4` | Strikes before the run is halted |
+| `SENTINEL_GUARD_MIN_CONFIDENCE` | `0.6` | A pre-check ANOMALY below this does not block |
+| `SENTINEL_PATH_TIMEOUT_ACTION` | `automate` | What an unanswered off-path question does |
 | `PORT` | `5000` | Server port |
 
 Rate limits are **per organisation**, not per key: a second key on the same
@@ -393,8 +452,12 @@ account shares the same exhausted budget.
 
 ## 11. Known limits
 
-- **No auto-correction.** Detect and explain only; the button is deliberately disabled.
-- **The learning loop's effect is unmeasured.** Built and verified working - that is not the same claim.
+- **Correction is steering, not rewiring.** Guard mode stops a step and tells the agent what to do
+  instead; it cannot change the model. An agent that ignores the instruction is blocked again.
+- **One right path exists** (`support_refund`). Other tasks get rules, approval and the judge, not a path.
+- **The learning loop is measured on small samples** - anomalies per run 1.0 → 0, two completed runs a side.
+- **No authentication.** Anyone who can reach the server can approve, clear or register. Run it locally,
+  or put it behind a login before exposing it.
 - **Nine eval cases** is a demonstration, not a generalisation.
 - **`temperature=0` is not determinism.** LLM inference varies run to run; report ranges.
 - **LangChain is not wired.** `@monitor` is framework-agnostic, but that path is untested.

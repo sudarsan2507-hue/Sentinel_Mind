@@ -206,12 +206,15 @@ Watching is not enough when a step has side effects: by the time a verdict lands
 should not have happened has happened. In guard mode the decorator asks SentinelMind **before**
 each tool runs:
 
+Checked in this order, cheapest and most certain first ([backend/guard.py](backend/guard.py)):
+
 | Check | Cost | What happens |
 |---|---|---|
 | Tool not in the registry | instant, no model call | blocked |
 | Third identical call | instant, no model call | blocked |
-| Tool marked `risky=True` (moves money, deletes data) | one judge call | judged against the goal and what the agent has already found; blocked on a confident ANOMALY, and blocked if it can't be checked |
+| Off the right path for a known task ([below](#the-right-path-not-just-no-but-this-instead)) | instant, no model call | held: **Stop / Let it continue / Automate** on the dashboard; in autopilot, blocked with the next correct step |
 | Tool marked `approval=True` | waits for a person | **Approve / Deny** appears on the dashboard; no answer in time means no |
+| Tool marked `risky=True` (moves money, deletes data) | one judge call | judged against the goal and what the agent has already found; blocked on a confident ANOMALY, and blocked if it can't be checked |
 | Too many problems in one run | instant | the circuit breaker halts the run |
 
 A block is not a crash. The function never runs, and the reason goes back to the agent as the
