@@ -10,24 +10,32 @@ answers with one of:
     pending   a human must approve it first (see the approval endpoints)
     halt      this run has gone wrong too often; stop and hand over
 
-Checks, cheapest and most certain first:
+Checks, in the order ``check()`` runs them -- cheapest and most certain first,
+the model last:
 
+0. **A halted run stays halted**, and model calls (the agent thinking) are
+   always allowed: only actions are checked.
 1. **Rules, no model call.** A tool that is not in the registry is blocked --
    that is a fact, not an opinion. So is the third byte-identical call. Both are
    decided in microseconds and are never wrong about what they claim.
-2. **The judge, before the fact, for risky tools only.** A tool marked risky
+2. **The right path** (``path_graph.py``). When the goal matches a known task,
+   each move is checked against the correct path, with conditions worked out
+   from facts the agent has actually seen (a refund only if the order is 30 days
+   old or less). A move off it is held and the user is asked: *Automate* (steer
+   the agent back -- and keep steering), *Let it continue*, or *Stop*. In
+   autopilot the steering happens without asking. Moves the failure memory has
+   seen fail repeatedly count as known-wrong.
+3. **Human approval** for the tools that should never run on a model's say-so.
+   Nobody answers in time: the answer is no.
+4. **The judge, before the fact, for risky tools only.** A tool marked risky
    (it moves money, deletes data) is judged *before* it runs, against the goal
    and the facts the agent has gathered so far. ANOMALY at or above the
    confidence bar blocks it. If the judge cannot be reached, a risky tool is
    blocked too: an unverified irreversible action is the thing to prevent.
-3. **A circuit breaker.** Every block, and every post-hoc ANOMALY on a tool
-   call, is a strike. Enough strikes and the run halts.
-4. **Human approval** for the tools that should never run on a model's say-so.
-5. **The right path** (``path_graph.py``). When the goal matches a known task,
-   each move is checked against the correct path. A move off it is held and the
-   user is asked: *Automate* (steer the agent back -- and keep steering), *Let it
-   continue*, or *Stop*. In autopilot the steering happens without asking.
-   Moves the failure memory has seen fail repeatedly count as known-wrong.
+
+Across all of them, a **circuit breaker**: every block that is a real mistake,
+and every after-the-fact ANOMALY on a tool call, is a strike. Enough strikes and
+the run halts.
 
 A block is not a crash. The reason travels back to the agent as the tool's
 result, worded as an instruction, so its next step can change course. That is
