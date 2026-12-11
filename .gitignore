@@ -34,3 +34,8 @@ Thumbs.db
 # Claude skills -- local tooling, never committed
 .claude/skills/
 .agents/
+
+# pip package build output
+build/
+dist/
+*.egg-info/

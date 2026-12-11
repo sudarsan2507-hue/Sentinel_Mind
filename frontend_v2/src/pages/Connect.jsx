@@ -8,13 +8,11 @@ import { REPO } from '../lib/links';
 const START = `git clone ${REPO}.git
 cd Sentinel_Mind
 pip install -r requirements.txt
+pip install -e .        # the client: @monitor, connect(), LangChain handler
 # put GROQ_API_KEY=... in .env, then:
 python backend/app.py`;
 
-const MARK = `import sys
-sys.path.insert(0, "path/to/Sentinel_Mind/backend")
-
-from decorator import monitor
+const MARK = `from sentinelmind import monitor
 
 @monitor(tool_name="lookup_booking")
 def lookup_booking(ref): ...
@@ -25,9 +23,9 @@ def rebook(ref, flight): ...
 @monitor(tool_name="charge_card", approval=True)  # waits for you to approve
 def charge_card(ref, amount_usd): ...`;
 
-const CONNECT = `import sentinel
+const CONNECT = `import sentinelmind
 
-sentinel.connect(
+sentinelmind.connect(
     "http://127.0.0.1:5000",
     goal="Rebook the passenger onto the next flight at no extra cost",
     tools=[lookup_booking, rebook, charge_card],
@@ -188,7 +186,7 @@ export default function Connect() {
         </h1>
         <p className="mt-4 max-w-[60ch] text-[17px] leading-7 text-on-surface-variant">
           Put <code className="font-label-sm text-[15px] text-on-background">@monitor</code> on your agent&apos;s tools and
-          call <code className="font-label-sm text-[15px] text-on-background">sentinel.connect()</code> once. From then on every
+          call <code className="font-label-sm text-[15px] text-on-background">sentinelmind.connect()</code> once. From then on every
           step it takes is judged live, and with guard mode the dangerous ones are stopped before they run.
         </p>
 

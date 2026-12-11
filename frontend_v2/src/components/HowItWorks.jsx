@@ -13,7 +13,7 @@ const STEPS = [
   },
   {
     title: 'Judge it in context',
-    body: 'A second model sees the step, the goal of the session and the last eight steps, and returns OK, WARN or ANOMALY with a reason and a confidence.',
+    body: 'A second model sees the step, the goal of the session and the last eight steps, and returns OK, WARN or ANOMALY with a reason and a confidence. Steps that are certainly wrong (a tool that does not exist, an error, a third identical call) are settled in code first, with no model call.',
   },
   {
     title: 'Remember it',
@@ -49,14 +49,14 @@ const HowItWorks = () => {
         </div>
         <div className="lg:pt-16">
           <pre className="overflow-x-auto rounded-lg border border-outline-variant/50 bg-surface-container-low p-5 font-label-sm text-[14px] leading-relaxed text-on-background">
-            <code>{`from decorator import monitor
+            <code>{`from sentinelmind import monitor
 
 @monitor(tool_name="search_docs")
 def search_docs(query: str) -> str:
     return docs.lookup(query)`}</code>
           </pre>
           <p className="mt-3 text-[16px] md:text-[15px] text-on-surface-variant">
-            The whole integration. No framework to adopt, no SDK, no config file.
+            The whole integration. No framework to adopt, no dependencies, no config file. LangChain agents add one callback instead.
           </p>
         </div>
       </div>

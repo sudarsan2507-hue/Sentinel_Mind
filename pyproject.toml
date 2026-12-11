@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+# The pip package is the *client* only: @monitor, connect(), guard mode and the
+# LangChain handler. Standard library only. The server -- judge, dashboard,
+# knowledge graph -- runs from backend/ (see README) and has its own
+# requirements.txt.
+[project]
+name = "sentinelmind"
+version = "0.1.0"
+description = "Watch an AI agent while it works: every step judged OK, WARN or ANOMALY, with a reason."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Testing",
+    "Topic :: System :: Monitoring",
+]
+
+[project.optional-dependencies]
+langchain = ["langchain-core>=0.3"]
+
+[project.urls]
+Source = "https://github.com/sudarsan2507-hue/Sentinel_Mind"
+
+[tool.setuptools]
+packages = ["sentinelmind"]
