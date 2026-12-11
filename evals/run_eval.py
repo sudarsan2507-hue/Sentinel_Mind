@@ -6,13 +6,18 @@ Answers slide 4's "How you know it works: tests or evals". The tests prove the
 plumbing works with a fake model; this proves the *judgement* works with a real
 one, and gives two numbers worth quoting:
 
-  - accuracy on 9 labelled cases, with a confusion matrix
-  - p50 / p95 verdict latency, which is the "under 3 seconds" claim measured
-    rather than asserted
+  - accuracy on 45 labelled cases (evals/cases.py), with a confusion matrix,
+    reported separately for the model and for the rules that settle certain
+    cases in code (backend/rules.py)
+  - p50 / p95 latency of the model's verdicts, which is the "under 3 seconds"
+    claim measured rather than asserted
 
-Requires GROQ_API_KEY. Cases run in sequence against one shared SessionContext
-because the loop cases only read as a loop in the presence of the calls before
-them.
+    python evals/run_eval.py --no-rules   # the model judges every case
+    python evals/run_eval.py --core       # only the original nine
+
+Requires GROQ_API_KEY. Cases run in order; each group gets a fresh
+SessionContext, and cases in one group share it, because the loop cases only
+read as a loop in the presence of the calls before them.
 """
 
 from __future__ import annotations
@@ -99,6 +104,7 @@ def _persist(agent, outcome: str, results: list[dict], summary: dict | None,
                 "expected": r["expected"],
                 "actual": r["actual"],
                 "hit": int(r["hit"]),
+                "judged_by": r["judged_by"],
                 "confidence": r["confidence"],
                 "latency_ms": r["latency_ms"],
                 "tokens": r["tokens"],
@@ -115,6 +121,14 @@ def _persist(agent, outcome: str, results: list[dict], summary: dict | None,
 
 
 def main() -> int:
+    # The model's explanations can hold any character (gpt-oss writes U+2011
+    # non-breaking hyphens). On a cp1252 Windows console printing one raised
+    # UnicodeEncodeError after the run and before the results were written,
+    # losing a 36-call run. Replace what the console cannot show instead.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
     if not os.environ.get("GROQ_API_KEY"):
         print(
             "GROQ_API_KEY is not set. The eval needs a real model -- that is the point.\n"
@@ -123,11 +137,15 @@ def main() -> int:
         )
         return 2
 
-    agent = MetaAgent(known_tools=KNOWN_TOOLS)
-    session = SessionContext(goal=GOAL)
+    use_rules = "--no-rules" not in sys.argv
+    only_core = "--core" in sys.argv
+    cases = [c for c in CASES if not only_core or c["group"] == "core"]
+    agent = MetaAgent(known_tools=KNOWN_TOOLS, use_rules=use_rules)
 
+    scored_cases = [c for c in cases if c["expected"]]
     print(f"\nSentinelMind meta-agent eval -- model: {agent.model}")
-    print(f"{len(CASES)} labelled cases")
+    print(f"{len(scored_cases)} labelled cases in {len({c['group'] for c in cases})} groups, "
+          f"rules {'on' if use_rules else 'OFF (model judges everything)'}")
 
     # Pay the connection cold start before measuring, exactly as the server now
     # does at boot. Left in, it landed entirely on case 1 and inflated the tail
@@ -142,22 +160,38 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"{YELLOW}Warm-up failed ({exc}).{RESET} Case 1 will carry the cold start.\n")
 
-    print(f"{'case':<26} {'expected':<9} {'actual':<9} {'conf':<6} {'ms':<7} result")
-    print("-" * 72)
+    print(f"{'case':<30} {'expected':<9} {'actual':<9} {'by':<6} {'conf':<6} {'ms':<7} result")
+    print("-" * 80)
 
     results = []
-    for case in CASES:
+    session = None
+    group = None
+    for case in cases:
+        # A fresh window per group, so one case's ANOMALY cannot colour the next.
+        if case["group"] != group:
+            group = case["group"]
+            session = SessionContext(goal=GOAL)
+        if case["expected"] is None:
+            # Setup: history for the cases after it, never judged or scored.
+            session.record(case["event"], {"status": OK})
+            continue
+
         verdict = agent.evaluate(case["event"], context=session)
         session.record(case["event"], verdict)
 
         actual = verdict["status"]
         hit = actual == case["expected"]
+        by = verdict.get("judged_by", "model")
         results.append(
             {
                 "name": case["name"],
+                "group": case["group"],
                 "expected": case["expected"],
                 "actual": actual,
                 "hit": hit,
+                "judged_by": by,
+                "rule": verdict.get("rule"),
+                "expected_ruled": bool(case.get("ruled")),
                 "latency_ms": verdict["latency_ms"],
                 "degraded": verdict["degraded"],
                 "explanation": verdict["explanation"],
@@ -171,7 +205,7 @@ def main() -> int:
         if verdict["degraded"]:
             mark = f"{YELLOW}degraded{RESET}"
         print(
-            f"{case['name']:<26} {case['expected']:<9} {actual:<9} "
+            f"{case['name']:<30} {case['expected']:<9} {actual:<9} {by:<6} "
             f"{verdict['confidence']:<6.2f} {verdict['latency_ms']:<7.0f} {mark}"
         )
 
@@ -189,16 +223,31 @@ def main() -> int:
 
     hits = sum(r["hit"] for r in results)
     accuracy = hits / len(results)
-    latencies = sorted(r["latency_ms"] for r in results)
+    model_results = [r for r in results if r["judged_by"] == "model"]
+    rule_results = [r for r in results if r["judged_by"] == "rule"]
+    model_hits = sum(r["hit"] for r in model_results)
+    # Latency of the model's verdicts only. Rule verdicts take microseconds, and
+    # mixing them in would make the judge look faster than it is.
+    latencies = sorted(r["latency_ms"] for r in model_results) or [0.0]
     p50 = statistics.median(latencies)
     p95 = _percentile(latencies, 0.95)
 
-    print("\n" + "=" * 72)
-    print(f"Accuracy      {hits}/{len(results)} on this labelled set  ({accuracy:.0%})")
-    print(f"Latency       p50 {p50/1000:.2f}s   p95 {p95/1000:.2f}s   max {max(latencies)/1000:.2f}s")
-    if len(latencies) < 20:
+    print("\n" + "=" * 80)
+    print(f"Model         {model_hits}/{len(model_results)} on the cases it judged"
+          + (f"  ({model_hits/len(model_results):.0%})" if model_results else ""))
+    if rule_results:
+        rule_hits = sum(r["hit"] for r in rule_results)
+        print(f"Rules         {rule_hits}/{len(rule_results)} settled in code, no model call")
+    print(f"All verdicts  {hits}/{len(results)}  ({accuracy:.0%})")
+    mismatched = [r["name"] for r in results if (r["judged_by"] == "rule") != r["expected_ruled"]]
+    if use_rules and mismatched:
+        print(f"{YELLOW}Ruled differently from the case file's 'ruled' mark:{RESET} "
+              + ", ".join(mismatched))
+    print(f"Latency       p50 {p50/1000:.2f}s   p95 {p95/1000:.2f}s   max {max(latencies)/1000:.2f}s"
+          f"   (model verdicts only, n={len(model_results)})")
+    if len(model_results) < 20:
         print(
-            f"{DIM}              n={len(latencies)}, so p95 is the slowest sample. "
+            f"{DIM}              n={len(model_results)}, so p95 is at or near the slowest sample. "
             f"Quote it as such, not as a distribution.{RESET}"
         )
     claim = "MET" if p95 < 3000 else "MISSED"
@@ -233,6 +282,12 @@ def main() -> int:
         {
             "hits": hits,
             "accuracy": round(accuracy, 4),
+            "rules": use_rules,
+            "model_cases": len(model_results),
+            "model_hits": model_hits,
+            "model_accuracy": round(model_hits / len(model_results), 4) if model_results else None,
+            "rule_cases": len(rule_results),
+            "rule_hits": sum(r["hit"] for r in rule_results),
             "latency_ms": {
                 "p50": p50,
                 "p95": p95,
