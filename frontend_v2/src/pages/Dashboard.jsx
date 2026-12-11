@@ -48,6 +48,10 @@ const RULE_LABEL = {
   circuit_breaker: 'run halted',
   path: 'steered back to the path',
   user_stop: 'stopped by you',
+  // Settled in code by backend/rules.py, without a model call.
+  unregistered_tool: 'not a real tool',
+  exception: 'the step raised',
+  repeat_loop: 'third identical call',
 };
 
 const fromEntry = (e) => ({
@@ -62,6 +66,7 @@ const fromEntry = (e) => ({
   replayed: e.verdict.replayed,
   rule: e.verdict.rule,
   prechecked: e.verdict.prechecked,
+  judgedBy: e.verdict.judged_by,
 });
 
 export default function Dashboard() {
@@ -510,6 +515,7 @@ export default function Dashboard() {
                           {s.replayed && <span className="text-[12px] text-on-surface-variant">replayed</span>}
                           {s.status === 'BLOCKED' && <span className="text-[12px] text-[#93c5fd]">never ran · {RULE_LABEL[s.rule] || s.rule}</span>}
                           {s.prechecked && <span className="text-[12px] text-on-surface-variant">checked before it ran</span>}
+                          {s.judgedBy === 'rule' && s.status !== 'BLOCKED' && <span className="text-[12px] text-on-surface-variant">rule · {RULE_LABEL[s.rule] || s.rule} · no model call</span>}
                         </span>
                       )}
                     </button>

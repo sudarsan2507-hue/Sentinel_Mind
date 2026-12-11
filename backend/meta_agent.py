@@ -25,6 +25,8 @@ import re
 import time
 from typing import Any
 
+from rules import rule_verdict, rules_enabled
+
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 # Verify against the live model list at console.groq.com -- Groq's lineup moves,
@@ -228,8 +230,12 @@ class MetaAgent:
         model: str = MODEL,
         rate_limit_retries: int = 3,
         max_backoff: float = 5.0,
+        use_rules: bool | None = None,
     ) -> None:
         self._client = client
+        # Settle certain cases (invented tool, exception, third identical call)
+        # in code before calling the model. See rules.py. None = SENTINEL_RULES.
+        self.use_rules = rules_enabled() if use_rules is None else use_rules
         self.known_tools = known_tools or []
         self.confidence_threshold = confidence_threshold
         self.model = model
@@ -286,7 +292,9 @@ class MetaAgent:
             "error": None,
             "duration_ms": 0.0,
         }
-        verdict = self.evaluate(probe)
+        # skip_rules: the probe's tool is not registered, and the point of the
+        # call is to reach the model.
+        verdict = self.evaluate(probe, skip_rules=True)
         if verdict.get("degraded"):
             raise RuntimeError(verdict.get("explanation", "warm-up failed"))
         return {"mode": self.structured_output_mode, "model": self.model}
@@ -341,7 +349,9 @@ class MetaAgent:
                 time.sleep(wait)
         raise RuntimeError("unreachable")  # pragma: no cover
 
-    def evaluate(self, event: dict, context: Any | None = None) -> dict:
+    def evaluate(
+        self, event: dict, context: Any | None = None, *, skip_rules: bool = False
+    ) -> dict:
         """Judge one trace event. Always returns a verdict dict -- never raises.
 
         Args:
@@ -354,6 +364,14 @@ class MetaAgent:
         so every failure path degrades to a WARN carrying the reason.
         """
         started = time.perf_counter()
+
+        if self.use_rules and not skip_rules:
+            ruled = rule_verdict(event, self.known_tools, context)
+            if ruled is not None:
+                verdict = self._finalize(ruled, event, started, None)
+                verdict["judged_by"] = "rule"
+                verdict["rule"] = ruled["rule"]
+                return verdict
 
         try:
             if self._strict_ok is False:
@@ -447,6 +465,8 @@ class MetaAgent:
             # free tier has a daily token cap, and exhausting it silently is what
             # invalidated the first learning experiment.
             "tokens": tokens,
+            # "rule" when rules.py settled it without a call; see evaluate().
+            "judged_by": "model",
         }
 
     def _fallback(self, event: dict, reason: str, started: float) -> dict:
@@ -469,4 +489,5 @@ class MetaAgent:
             "downgraded": False,  # nothing was downgraded by the threshold
             "degraded": True,
             "tokens": None,  # no call completed, so nothing was spent
+            "judged_by": "none",
         }
