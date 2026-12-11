@@ -20,18 +20,21 @@ so no tool callback fires. The only place that call is visible is the model's
 own output -- turn on ``include_model_calls`` and the step where the model
 picked the invented tool is reported, with the name in it.
 
-**Watching, not guarding.** A callback sees a tool call as it starts but cannot
-turn it into a tool result for the agent, so guard mode (blocking a call before
-it runs) needs the tool's function itself wrapped. Put ``@monitor`` under
-LangChain's ``@tool``:
+**Guarding.** A callback sees a tool call as it starts but cannot turn it into
+a tool result for the agent, so guard mode (blocking a call before it runs)
+needs the function itself wrapped. Use ``guarded_tool``:
 
-    @tool
     @monitor(tool_name="refund_order", risky=True)
     def refund_order(order_id: str) -> str:
         "Refund an order."
 
-and connect with ``guard=True``. Don't also pass this handler for those tools,
-or each call is reported twice -- or pass ``skip_tools=["refund_order"]``.
+    tools = [..., guarded_tool(refund_order)]
+
+and connect with ``guard=True``. A blocked call returns the guard's instruction
+as the tool result, so the agent reads why and changes course; LangGraph's tool
+node would otherwise treat the exception as a crash. A halted run still raises
+``GuardHalt``. The handler skips these tools on its own, since ``@monitor``
+already reports them.
 
 Model calls are off by default: an agent thinks every step, and judging each
 thought roughly doubles the judge's token use. Turn them on with
@@ -54,7 +57,42 @@ except ImportError as exc:  # pragma: no cover - exercised only without the extr
         "sentinelmind.langchain needs langchain-core: pip install 'sentinelmind[langchain]'"
     ) from exc
 
-from .decorator import _describe, emit
+from .decorator import GuardBlocked, GuardHalt, _describe, emit
+
+# Set on tools made by guarded_tool, which report themselves through @monitor.
+_SELF_REPORTING = "sentinelmind_monitored"
+
+
+def guarded_tool(func: Any, **tool_kwargs: Any) -> Any:
+    """A LangChain tool from a function wrapped with ``@monitor``, for guard mode.
+
+    A ``GuardBlocked`` becomes the tool's result -- the guard's instruction,
+    which the agent reads like any tool output -- instead of an exception that
+    ends the run. ``GuardHalt`` still raises: the run is meant to stop.
+    ``tool_kwargs`` go to ``StructuredTool.from_function`` (e.g. a description).
+    """
+    import functools
+
+    from langchain_core.tools import StructuredTool
+
+    name = getattr(func, "sentinel_tool", None)
+    if not name:
+        raise TypeError("guarded_tool needs a function wrapped with @monitor")
+
+    @functools.wraps(func)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return func(*args, **kwargs)
+        except GuardHalt:
+            raise
+        except GuardBlocked as exc:
+            return str(exc)
+
+    tool_kwargs.setdefault("name", name)
+    tool_kwargs.setdefault("description", (func.__doc__ or name).strip())
+    built = StructuredTool.from_function(func=run, **tool_kwargs)
+    built.metadata = {**(built.metadata or {}), _SELF_REPORTING: True}
+    return built
 
 
 def _content(value: Any) -> Any:
@@ -129,7 +167,7 @@ class SentinelCallbackHandler(BaseCallbackHandler):
         **kwargs: Any,
     ) -> None:
         name = (serialized or {}).get("name") or kwargs.get("name") or "unknown_tool"
-        if name in self.skip_tools:
+        if name in self.skip_tools or (kwargs.get("metadata") or {}).get(_SELF_REPORTING):
             return
         the_input = (
             {"args": [], "kwargs": _describe(inputs)}

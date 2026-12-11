@@ -141,3 +141,37 @@ def test_connect_accepts_langchain_tools():
 
     names, risky, _ = _split([refund_order])
     assert names == risky == ["refund_order"]
+
+
+def test_guarded_tool_turns_a_block_into_the_tool_result(monkeypatch):
+    """LangGraph's tool node re-raises unknown exceptions, which would end the
+    run. A block must reach the agent as an instruction instead."""
+    from sentinelmind import decorator
+    from sentinelmind.langchain import guarded_tool
+
+    @monitor(tool_name="grant_admin", risky=True)
+    def grant_admin(user: str) -> str:
+        """Give a user admin rights."""
+        return "granted"
+
+    decisions = iter([
+        {"action": "allow"},
+        {"action": "block", "rule": "judge", "reason": "Blocked: no security ticket."},
+        {"action": "halt", "rule": "circuit_breaker", "reason": "Run halted."},
+    ])
+    monkeypatch.setattr(decorator, "_ask_guard", lambda *a, **k: next(decisions))
+    monkeypatch.setitem(decorator._guard, "url", "http://guard.invalid")
+
+    events = _collect()
+    t = guarded_tool(grant_admin)
+    config = {"callbacks": [SentinelCallbackHandler()]}
+    assert t.name == "grant_admin"
+    assert t.invoke({"user": "a"}, config=config) == "granted"
+    assert t.invoke({"user": "a"}, config=config) == "Blocked: no security ticket."
+    with pytest.raises(sentinelmind.GuardHalt):
+        t.invoke({"user": "a"}, config=config)
+    # Reported by @monitor only -- the handler skips self-reporting tools.
+    assert [e["tool"] for e in events] == ["grant_admin"] * 3
+
+    from sentinelmind.client import _split
+    assert _split([t]) == (["grant_admin"], ["grant_admin"], [])
