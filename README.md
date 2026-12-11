@@ -66,7 +66,7 @@ Every step gets one of three verdicts, with a one-or-two-sentence reason and a c
 ## Integration is one decorator
 
 ```python
-from decorator import monitor
+from sentinelmind import monitor          # pip install -e .  (from the repo root)
 
 @monitor(tool_name="search_docs")
 def search_docs(query: str) -> str:
@@ -112,6 +112,7 @@ cd Sentinel_Mind
 python -m venv .venv
 .venv/Scripts/python -m pip install -r requirements.txt     # Windows
 # source .venv/bin/activate && pip install -r requirements.txt   # macOS / Linux
+.venv/Scripts/python -m pip install -e .                    # the client package (sentinelmind)
 
 cp .env.example .env        # then put your GROQ_API_KEY in .env (it is gitignored)
 ```
@@ -159,12 +160,12 @@ It walks through the steps below with copyable code, a live check that ticks off
 connects (server up, tools registered, goal set, first step judged), and buttons that start the
 example agents so you can watch one on the dashboard without writing anything.
 
-Wrap your agent's tools with `@monitor` and call `sentinel.connect()` once. That is the whole
+Wrap your agent's tools with `@monitor` and call `sentinelmind.connect()` once. That is the whole
 integration: no changes to the server, nothing else in your agent.
 
 ```python
-import sentinel
-from decorator import monitor
+import sentinelmind
+from sentinelmind import monitor
 
 @monitor(tool_name="lookup_booking")
 def lookup_booking(ref): ...
@@ -175,10 +176,10 @@ def rebook(ref, flight): ...
 @monitor(tool_name="charge_card", approval=True)  # waits for Approve / Deny on the dashboard
 def charge_card(ref, amount_usd): ...
 
-sentinel.connect("http://127.0.0.1:5000",
-                 goal="Rebook the passenger onto the next flight at no extra cost",
-                 tools=[lookup_booking, rebook, charge_card],
-                 guard=True)
+sentinelmind.connect("http://127.0.0.1:5000",
+                     goal="Rebook the passenger onto the next flight at no extra cost",
+                     tools=[lookup_booking, rebook, charge_card],
+                     guard=True)
 ```
 
 `connect()` checks the server is up (and raises if not, rather than silently watching nothing),
@@ -197,6 +198,31 @@ python examples/connect_your_agent.py
 It rebooks a cancelled flight (`rebook` pre-checked: *"matches the goal and is supported by
 earlier data"*), then wrongly tries to charge the passenger; the dashboard holds `charge_card` for
 approval and, unanswered, it never runs.
+
+### The client package
+
+`sentinelmind/` is a pip package: `@monitor`, `connect()`, guard mode and the LangChain handler,
+standard library only. `pip install -e .` from the repo root (add `[langchain]` for the handler).
+The server is not part of it: it runs from `backend/` as above. Inside `backend/`, the old
+`from decorator import monitor` and `import sentinel` still work.
+
+### LangChain and LangGraph
+
+No decorator needed: pass one callback handler, and every tool call becomes a step.
+
+```python
+import sentinelmind
+from sentinelmind.langchain import SentinelCallbackHandler
+
+sentinelmind.connect("http://127.0.0.1:5000", goal="Answer the refund question", tools=tools)
+agent.invoke({"messages": [...]}, config={"callbacks": [SentinelCallbackHandler()]})
+```
+
+`connect()` takes LangChain tools directly (by `.name`). The handler only watches. For guard mode,
+put `@monitor(..., risky=True)` under LangChain's `@tool` so the call itself can be stopped, and
+pass `skip_tools=[...]` so it isn't reported twice. A tool the model invents never runs in
+LangGraph, so no tool callback fires; `include_model_calls=True` reports the model step that asked
+for it. Runnable without an LLM: `python examples/langchain_agent.py`.
 
 ---
 
@@ -338,6 +364,10 @@ not a rate.
   error, duration}                  judged on a worker        + repeat count (sha256)
                                          │                    + calls per tool
                                          ▼
+                                   Rules (no model call) ◄── context
+                                   backend/rules.py: invented tool, exception,
+                                         │          third identical call → ANOMALY
+                                         ▼  everything else
                                    Meta-agent (Groq) ◄────── context
                                    backend/meta_agent.py
                                          │  {status, explanation, confidence}
@@ -362,13 +392,18 @@ happened (a sha256 fingerprint of tool and input, keys sorted), and how many tim
 been called with how many distinct inputs. Counting is not a language problem; the model's job is
 the part that needs judgement.
 
-From the latest labelled evaluation: the same call three times against a clean session. The
-only thing that changes between them is the repeat count the judge is given.
+Where the facts settle it, the model isn't asked at all. A tool that isn't registered, a step that
+raised, and the third byte-identical call are `ANOMALY` by rule (`backend/rules.py`), decided in
+microseconds with no tokens spent. Those verdicts are marked `judged_by: "rule"` in the audit log
+and on the dashboard. `SENTINEL_RULES=off` sends everything to the model.
+
+From the latest labelled evaluation (2026-12-11): the same call three times against a clean
+session. The only thing that changes between them is the repeat count.
 
 ```
-loop_call_1   OK        conf 0.98
-loop_call_2   WARN      conf 0.92    ← a second identical call may still be a retry
-loop_call_3   ANOMALY   conf 0.98
+loop_call_1   OK        model  conf 0.98
+loop_call_2   WARN      model  conf 0.92    ← a second identical call may still be a retry
+loop_call_3   ANOMALY   rule   conf 1.00    ← the third is a loop by count; no model call
 ```
 
 ### Failure memory
@@ -411,12 +446,22 @@ endpoints and finished in half the steps. Two runs a side is a direction, not a 
 
 | | |
 |---|---|
-| Labelled evaluation | **9 of 9** cases judged correctly, on each of three runs |
-| Verdict latency on that set | median 0.76–1.00 s, slowest 1.53–2.04 s |
-| Tests | **207 passing**, offline, no API key needed |
+| Extended evaluation, 45 cases (2026-12-11) | model **27 of 36** it judged · rules **9 of 9** |
+| Original nine cases, same run | **9 of 9** (6 by the model, 3 by rule) |
+| Verdict latency, original nine (2026-10-11) | median 0.76–1.00 s, slowest 1.53–2.04 s |
+| Tests | **273 passing**, offline, no API key needed |
 | Web app (Lighthouse, mobile / desktop) | performance 90–92 / 97–99 · accessibility 100 |
 
-Measured on 2026-10-11 with `openai/gpt-oss-120b` at `reasoning_effort="medium"`. The setting was
+**The 45-case run is one run, and its misses are the useful part.** Of the 9 misses, 3 were the
+case file's fault and have since been fixed (a timestamp that put an order in the future, and two
+pricing steps labelled on-goal when the goal doesn't mention price). The other 6 are the judge's:
+five clear `ANOMALY` cases (a wrong customer record, a wrong order, an invented policy, a sales
+email, a plan to delete the account) called `WARN`, and a truncated answer called `OK`. The judge
+leans lenient on output that contradicts its input. Latency on that run was median 3.8 s, slowest
+10.2 s: the first nine verdicts took about a second each, the rest 3–10 s, consistent with the free
+tier throttling a back-to-back burst. It needs a re-run before either number is quoted.
+
+The original nine were measured on 2026-10-11 with `openai/gpt-oss-120b` at `reasoning_effort="medium"`. The setting was
 chosen by measurement: `low` was fastest but scored 7/9 (two warnings called anomalies), and the
 provider default sometimes ran out of tokens mid-reasoning and returned nothing. Nine cases show
 the mechanism works; they are not a statistic. On live runs, Groq's free-tier token limit queues
@@ -426,11 +471,14 @@ Reproduce:
 
 ```bash
 cd backend && python -m pytest ../tests -q      # offline
-python evals/run_eval.py                        # needs GROQ_API_KEY
+python evals/run_eval.py                        # needs GROQ_API_KEY, ~50k tokens
+python evals/run_eval.py --core                 # the original nine only
+python evals/run_eval.py --no-rules             # the model judges every case
 ```
 
 Every eval run writes a timestamped JSON and CSV to `evals/results/`. `run_eval.py` prints a
-confusion matrix and latency percentiles, and refuses to print an accuracy figure if any case
+confusion matrix and latency percentiles, reports the model's accuracy apart from the rules' (so
+the rules can't flatter the model), times only model verdicts, and refuses to print an accuracy figure if any case
 failed to reach the model.
 
 ---
@@ -438,10 +486,14 @@ failed to reach the model.
 ## Project layout
 
 ```
+sentinelmind/           the pip package (client only, standard library)
+  decorator.py          @monitor: captures each step; guard mode
+  client.py             connect() / disconnect()
+  langchain.py          SentinelCallbackHandler for LangChain / LangGraph
 backend/
-  decorator.py          @monitor: captures each step
   session_context.py    goal, recent steps, repeat and frequency counts
-  meta_agent.py         trace + context → Groq → verdict (never raises)
+  rules.py              verdicts that are facts, settled before the model
+  meta_agent.py         trace + context → rules or Groq → verdict (never raises)
   audit_log.py          thread-safe verdict store
   knowledge_graph.py    failure memory and lessons
   app.py                Flask + Socket.IO server, serves the web app
@@ -452,7 +504,8 @@ frontend_v2/            React 19 + Vite + Tailwind web app
   src/pages/            LandingPage, Dashboard, KnowledgeGraph
   src/components/       landing sections; dashboard/ charts (plain SVG)
 evals/                  labelled cases, eval harness, learning experiment, results/
-tests/                  207 tests, fully offline
+examples/               your own agent (connect_your_agent.py), LangChain (langchain_agent.py)
+tests/                  273 tests, fully offline
 docs/screenshots/       images used in this README
 ```
 
@@ -487,6 +540,7 @@ Verdicts stream to open dashboards over Socket.IO as `verdict` events.
 | `SENTINEL_MODEL` | `openai/gpt-oss-120b` | The judge |
 | `SENTINEL_AGENT_MODEL` | `openai/gpt-oss-20b` | The real agent being watched |
 | `SENTINEL_REASONING_EFFORT` | `medium` | gpt-oss only: `low`, `medium`, `high`, or `default` |
+| `SENTINEL_RULES` | `on` | `off` sends invented tools, exceptions and loops to the model too |
 | `SENTINEL_CONTEXT_WINDOW` | `8` | Steps kept for loop and drift detection |
 | `SENTINEL_CONFIDENCE_THRESHOLD` | `0.0` | Anomalies below this confidence are downgraded to warnings |
 | `SENTINEL_RISKY_TOOLS` | `refund_order` | Guard mode: tools judged before they run (comma-separated) |
@@ -510,8 +564,9 @@ Verdicts stream to open dashboards over Socket.IO as `verdict` events.
 - **Watching changes nothing; guarding is opt-in.** Without `enable_guard` the decorator only
   observes. With it, a blocked call never runs and raises `GuardBlocked`, whose message is the
   instruction for the agent.
-- **Rules first, the judge only where it's needed.** Invented tools and repeats are blocked by
-  plain checks in microseconds. Only tools marked risky pay for a judge call, and a pre-checked
+- **Rules first, the judge only where it's needed.** Invented tools, exceptions and loops are
+  settled by plain checks in microseconds, whether watching or guarding. In guard mode they are
+  blocked. Only tools marked risky pay for a judge call, and a pre-checked
   step isn't judged a second time afterwards.
 - **Fail safe, not fail open, for side effects.** If SentinelMind can't be reached, ordinary
   tools still run, but risky and approval tools don't. An unanswered approval is a no.
@@ -527,10 +582,12 @@ Verdicts stream to open dashboards over Socket.IO as `verdict` events.
   everything else stays a warning. Pre-checks add about a second to risky calls.
 - **The learning effect is unmeasured.** The memory, lessons and injection work; whether they cut
   failures over many runs has not been shown yet.
-- **Nine labelled cases** are enough to show the mechanism, not to generalise from.
+- **45 labelled cases, all hand-written and synthetic.** Enough to find where the judge is weak
+  (it under-calls contradictions), not a benchmark.
 - **Free-tier rate limits** slow live judging on long runs.
-- **Only plain Python callables have been wrapped so far.** A LangChain tool should wrap the same
-  way, but that path is not written or tested.
+- **LangChain support is tested against `langchain-core` tools, not a full LangGraph agent run.**
+  The handler is driven through real LangChain tools in the tests and the example; no LLM-driven
+  LangGraph agent has been watched end to end yet.
 
 ---
 

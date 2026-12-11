@@ -392,3 +392,17 @@ wrong ones.
 - **UI:** dashboard path panel (steps Done / Next / Not allowed, route taken, Autopilot switch)
   and a deviation banner; the failure-memory page shows the right path and pending proposals.
 - **Measured by** `evals/run_guard_experiment.py` arms `off` / `guard` / `autopilot`.
+
+## 14. Rules first, a larger eval, a package (2026-12-11)
+
+- **Rules before the judge in watch mode** (`backend/rules.py`): unregistered tool, exception,
+  third identical call → ANOMALY without a model call, marked `judged_by: "rule"`. Same facts the
+  guard already blocks on; now the watch path stops paying a model to agree with them.
+  `SENTINEL_RULES=off` to measure the model alone.
+- **Eval set of 45** in isolated groups, with model accuracy and latency reported apart from the
+  rules', so the rules cannot inflate the judge's numbers.
+- **`sentinelmind` pip package** for the client only (stdlib), with a LangChain callback handler
+  as the `[langchain]` extra. The server stays in `backend/`. Old `backend/` imports keep working
+  through aliasing stubs.
+- **Next:** re-run the eval; tighten the judge on contradicting output (PROGRESS open item 8);
+  watch a real LangGraph agent end to end.

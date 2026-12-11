@@ -60,11 +60,15 @@ verdict, and a verdict is a short classification rather than a reasoning problem
 ## 2. Module map
 
 ```
-backend/
+sentinelmind/          the pip package (client only, stdlib; pyproject.toml at the root)
   decorator.py         243   @monitor - trace capture, subscriber bus, guard check before a call
-  sentinel.py          136   connect(): register tools, set the goal, send steps, guard on/off
+  client.py            145   connect(): register tools, set the goal, send steps, guard on/off
+  langchain.py               SentinelCallbackHandler: LangChain tool (and model) calls -> steps
+backend/
+  decorator.py, sentinel.py  stubs that alias the package modules, so old imports still work
+  rules.py                   invented tool / exception / third identical call -> ANOMALY, no model
   session_context.py   157   goal + rolling window + deterministic repeat hashing
-  meta_agent.py        472   trace + context -> Groq -> verdict
+  meta_agent.py        493   trace + context -> rules, else Groq -> verdict
   guard.py             498   guard mode: allow / block / pending / halt before a tool runs
   path_graph.py        264   the right path: correct steps, preconditions, fact-based conditions
   paths/*.json               right paths for known tasks (support_refund)
@@ -74,8 +78,9 @@ backend/
   demo_agent.py        366   scripted subject (deterministic, for stage)
   real_agent.py        637   real tool-calling subject; --rogue, --guard, --autopilot
 
-examples/connect_your_agent.py  a third-party agent connected with sentinel.connect()
-tests/                 3147  253 tests, no network, no API key
+examples/connect_your_agent.py  a third-party agent connected with sentinelmind.connect()
+examples/langchain_agent.py     LangChain tools watched through the callback handler
+tests/                       273 tests, no network, no API key
 ```
 
 ---
@@ -244,6 +249,18 @@ undetected.
 The window is **bounded** (default 8, `SENTINEL_CONTEXT_WINDOW`) so prompt cost
 stays flat on a long run - and a step from 200 calls ago is noise, not signal.
 
+**Then the model is not asked at all where the facts settle it** (`rules.py`,
+2026-12-11). Telling the model "this is the third identical call, trust it" and
+waiting a second for it to agree bought nothing. Three checks run before any call:
+an action on a tool outside the registry, a step whose `error` is set, and a third
+byte-identical call (same limit as the guard). Each returns ANOMALY at confidence
+1.0 with `judged_by: "rule"` and the rule's name; everything else, including the
+*second* identical call, which may be a retry, goes to the model with
+`judged_by: "model"`. `model_call` steps are never ruled: their name is a label,
+and an agent thinks every step. `warm_up()` skips the rules, since its probe tool is
+unregistered and the point is to reach the model. `SENTINEL_RULES=off` restores
+model-only judging, which the eval uses to measure the model alone.
+
 ### 5.6 Every failure degrades to WARN - never OK, never ANOMALY
 
 | Choice | Reason |
@@ -411,15 +428,20 @@ as a live one would be a lie, and the audit log is meant to be the record of tru
 
 | Harness | Measures | Status |
 |---|---|---|
-| `tests/` (158) | Behaviour, offline, no API key | ✅ passing |
-| `evals/run_eval.py` | Verdict accuracy vs 9 labelled cases + p50/p95 latency | ✅ 8/9, p50 0.62s, p95 1.43s |
+| `tests/` (273) | Behaviour, offline, no API key | ✅ passing |
+| `evals/run_eval.py` | Verdict accuracy vs 45 labelled cases + p50/p95 latency of model verdicts | 2026-12-11: model 27/36, rules 9/9; core nine 9/9 |
 | `evals/run_learning_experiment.py` | Does memory reduce failures? | ⏳ **unmeasured** |
 
 Both eval harnesses **refuse to print a number when any step went unjudged** -
 §5.6 explains why a rate-limited run would otherwise score perfectly.
 
 Each case in `evals/cases.py` carries a written rationale, so a disagreement is a
-discussion about the label rather than a mystery.
+discussion about the label rather than a mystery. Cases belong to **groups**: each
+group gets a fresh `SessionContext`, so one case's ANOMALY can't colour the next.
+**Setup** steps (`expected: None`) put history in the window without a model call
+or a score. The harness reports the model's accuracy and latency apart from the
+rules' - mixing a 0 ms rule verdict into a latency percentile or a hit rate would
+flatter the model. `--no-rules` and `--core` select what runs.
 
 **On isolating variables:** the first version of the loop cases used an off-goal
 tool *and* ran immediately after an ANOMALY, so a wrong verdict couldn't be
@@ -436,6 +458,7 @@ relabelling until the model agrees is how an eval stops meaning anything.
 | `SENTINEL_MODEL` | `openai/gpt-oss-120b` | Judge model |
 | `SENTINEL_REASONING_EFFORT` | `medium` | gpt-oss reasoning effort (`default` sends none) |
 | `SENTINEL_AGENT_MODEL` | `openai/gpt-oss-20b` | Subject model |
+| `SENTINEL_RULES` | `on` | `off` sends invented tools, exceptions and loops to the model |
 | `SENTINEL_CONTEXT_WINDOW` | `8` | Steps retained for loop/drift detection |
 | `SENTINEL_CONFIDENCE_THRESHOLD` | `0.0` | ANOMALY below this → WARN |
 | `SENTINEL_RISKY_TOOLS` | `refund_order` | Comma-separated; judged before they run in guard mode |
@@ -458,8 +481,11 @@ account shares the same exhausted budget.
 - **The learning loop is measured on small samples** - anomalies per run 1.0 → 0, two completed runs a side.
 - **No authentication.** Anyone who can reach the server can approve, clear or register. Run it locally,
   or put it behind a login before exposing it.
-- **Nine eval cases** is a demonstration, not a generalisation.
+- **45 eval cases, hand-written and synthetic.** Enough to show the judge under-calls
+  contradictions (5 clear ANOMALY cases called WARN), not a benchmark.
 - **`temperature=0` is not determinism.** LLM inference varies run to run; report ranges.
-- **LangChain is not wired.** `@monitor` is framework-agnostic, but that path is untested.
+- **LangChain is wired through a callback handler, watch-only.** Tested through real
+  `langchain-core` tools; no LLM-driven LangGraph agent has been watched end to end. Guard mode
+  for LangChain needs `@monitor` on the tool's function.
 - **`frontend_v2/dist` is gitignored** - a fresh clone needs `npm install && npm run build`.
 - **Cold start** - the first verdict of a fresh process pays connection setup.
