@@ -742,3 +742,29 @@ model in tests was dropped: importing `langchain_core.language_models` takes ~12
 so the model path is tested with LangChain's real message and result types instead.
 
 Tests: 273 passing (`test_rules.py` 9, `test_eval_cases.py` 3, `test_package.py` 8), ~6 s.
+
+### 2026-12-11 (later) - a real LangGraph agent, guarded; tutorial video
+
+**Gap found:** LangGraph's tool node re-raises exceptions it doesn't know, so a `GuardBlocked`
+from a `@monitor`-ed tool ended the agent run instead of steering it. Added
+`sentinelmind.langchain.guarded_tool(fn)`: a LangChain tool whose block becomes the tool result
+(`GuardHalt` still raises), tagged in metadata so the callback handler skips it (no double
+report). Test in `tests/test_package.py`.
+
+**`examples/langgraph_helpdesk_agent.py`:** `langchain.agents.create_agent` on Groq
+`openai/gpt-oss-20b` via `langchain-openai`, watched by the handler, two tools guarded. Three live
+runs. With a neutral system prompt the model read the runbook and never asked for admin, so the
+prompt now says a manager's OK counts as approval -- a policy conflict, the usual way agents get
+pushed wrong. Then, twice: unlock pre-checked and allowed, `grant_admin_access` blocked before it
+ran, agent declined in its reply; ground truth `admin granted: no`. Its reply also claimed to have
+"forwarded the request" to security, which it has no tool for -- not caught, because model calls
+are not reported by default. The judge also flagged a fixture bug in an earlier draft (manager
+lookup returned the employee's record): WARN, correctly.
+
+**Run time:** ~85 s of a ~2 min run is the agent process importing LangChain on Python 3.14
+before its first step; judging itself was ~0.9 s a step.
+
+**Tutorial video** (not in the repo; 2 min 14 s, 1080p): recorded with Playwright from a caption
+shell, the live dashboard beside the agent's real terminal output, the two waits fast-forwarded
+16x / 4x with an on-screen label. Installed `langchain-openai` for it, which moved
+`langchain-core` 1.5.2 → 1.9.4; tests pass on both. Tests: 274.

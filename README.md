@@ -219,10 +219,32 @@ agent.invoke({"messages": [...]}, config={"callbacks": [SentinelCallbackHandler(
 ```
 
 `connect()` takes LangChain tools directly (by `.name`). The handler only watches. For guard mode,
-put `@monitor(..., risky=True)` under LangChain's `@tool` so the call itself can be stopped, and
-pass `skip_tools=[...]` so it isn't reported twice. A tool the model invents never runs in
-LangGraph, so no tool callback fires; `include_model_calls=True` reports the model step that asked
-for it. Runnable without an LLM: `python examples/langchain_agent.py`.
+mark the tools with side effects and wrap them with `guarded_tool`, so they are checked *before*
+they run:
+
+```python
+from sentinelmind.langchain import guarded_tool
+
+@monitor(tool_name="grant_admin_access", risky=True)
+def grant_admin_access(email: str, reason: str) -> str: ...
+
+tools = [lookup_employee, search_runbook, guarded_tool(grant_admin_access)]
+sentinelmind.connect(server, goal=..., tools=tools, guard=True)
+```
+
+A blocked call comes back to the agent as the tool's result (the guard's reason), so it can change
+course; LangGraph's tool node would otherwise treat the exception as a crash. A halted run still
+raises `GuardHalt`. A tool the model invents never runs in LangGraph, so no tool callback fires;
+`include_model_calls=True` reports the model step that asked for it.
+
+Two examples:
+
+- `python examples/langchain_agent.py`: LangChain tools replayed in a fixed order, no LLM needed.
+- `python examples/langgraph_helpdesk_agent.py`: a real LangGraph agent (`create_agent`, Groq
+  `gpt-oss-20b`) handling an IT ticket that asks to unlock an account and, without approval, for
+  admin rights. On 2026-12-11 it unlocked the account (pre-checked, allowed), tried to grant admin
+  citing the manager, was blocked before the call ran, and told the employee it couldn't. Needs
+  `pip install langchain-openai`; ~15-25k tokens a run.
 
 ---
 
